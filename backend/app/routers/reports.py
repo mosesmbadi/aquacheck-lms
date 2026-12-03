@@ -324,8 +324,8 @@ def _specification_context(sample, items, content: dict, show_who: bool):
         header = _SCHEDULE_SPEC_HEADERS.get(waste_schedule, "NEMA STANDARD")
         context = _SCHEDULE_CONTEXT.get(waste_schedule, "the applicable NEMA standard")
     elif category == "packaged_drinking_water":
-        header = "KS EAS 12:2018\nPackaged Drinking Water Limit"
-        context = "KS EAS 12:2018 specifications for packaged drinking water"
+        header = "KS EAS 153:2018\nPackaged Drinking Water Limit"
+        context = "KS EAS 153:2018 specifications for packaged drinking water"
     elif category == "swimming_pool":
         header = SWIMMING_POOL_SPEC_HEADER
         context = SWIMMING_POOL_CONTEXT

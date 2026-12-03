@@ -508,7 +508,7 @@ POTABLE_WATER_TESTS = [
 ]
 
 
-# ─── Packaged drinking water — KS EAS 12 / Kenya Bureau of Standards ─────────
+# ─── Packaged drinking water — KS EAS 153 / Kenya Bureau of Standards ────────
 
 PACKAGED_DRINKING_WATER_TESTS = [
     # ── Physicochemical ──────────────────────────────────────────────────────
