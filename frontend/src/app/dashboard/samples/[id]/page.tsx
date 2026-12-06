@@ -3,7 +3,7 @@
 import { Fragment, useState, useCallback, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Save, CheckCircle, Clock, FlaskConical, MapPin, Calendar, Printer, ShieldCheck, Pencil, Check, X, ChevronUp, ChevronDown, List } from "lucide-react";
+import { ArrowLeft, Save, CheckCircle, Clock, FlaskConical, MapPin, Calendar, Printer, ShieldCheck, Pencil, Check, X, ChevronUp, ChevronDown, List, Scale } from "lucide-react";
 import { format } from "date-fns";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/Button";
@@ -17,6 +17,7 @@ import { invalidateInventory } from "@/lib/inventory";
 import { isAccredited, parameterMark, ACCREDITED_MARK, SUBCONTRACTED_MARK } from "@/lib/parameterMarks";
 import TestReportPrint from "@/components/TestReportPrint";
 import { EditSampleModal } from "@/components/forms/EditSampleModal";
+import { ChangeStandardModal } from "@/components/forms/ChangeStandardModal";
 import { getCurrentUser } from "@/lib/auth";
 import { apiErrorMessage } from "@/lib/utils";
 
@@ -36,7 +37,11 @@ export default function SampleDetailPage() {
   const qc = useQueryClient();
   // Customers get a read-only view: no result entry, validation or signatories. The API
   // returns their results only once released on an issued report.
-  const isCustomer = getCurrentUser()?.role === "customer";
+  const currentRole = getCurrentUser()?.role;
+  const isCustomer = currentRole === "customer";
+  // Correcting a sample's standard is a quality decision; the server enforces the same roles.
+  const canChangeStandard = currentRole === "admin" || currentRole === "manager" || currentRole === "quality_manager";
+  const [standardOpen, setStandardOpen] = useState(false);
 
   // Local draft state: keyed by catalog_item_id
   const [drafts, setDrafts] = useState<Record<number, ResultDraft>>({});
@@ -248,10 +253,20 @@ export default function SampleDetailPage() {
 
   // Only show tests that were requested for this sample
   const requestedIds = new Set(sample?.requested_test_ids ?? []);
-  const requestedItems =
+  // A sample whose standard was corrected after registration is judged against the
+  // corrected standard's limits — the same substitution the server makes on the report.
+  const limitIds = sample?.standard_limit_ids ?? null;
+  const withAppliedLimits = (item: TestCatalogItem): TestCatalogItem => {
+    if (!limitIds || !(String(item.id) in limitIds)) return item;
+    const limitId = limitIds[String(item.id)];
+    const source = limitId != null ? catalogItems.find((c) => c.id === limitId) : undefined;
+    return { ...item, standard_limit: source?.standard_limit ?? "", who_limit: source?.who_limit ?? null };
+  };
+  const requestedItems = (
     requestedIds.size > 0
       ? catalogItems.filter((c) => requestedIds.has(c.id))
-      : catalogItems.filter((c) => c.is_active);
+      : catalogItems.filter((c) => c.is_active)
+  ).map(withAppliedLimits);
 
   // Grouped the way the printed report groups them (category, or the test's own section).
   const sections = reportSections(requestedItems, sample?.sample_category);
@@ -381,6 +396,11 @@ export default function SampleDetailPage() {
             {!isCustomer && (
               <Button variant="secondary" onClick={() => setEditOpen(true)}>
                 <Pencil className="w-4 h-4" /> Edit Sample
+              </Button>
+            )}
+            {canChangeStandard && (
+              <Button variant="secondary" onClick={() => setStandardOpen(true)}>
+                <Scale className="w-4 h-4" /> Change Standard
               </Button>
             )}
             {(!isCustomer || testResults.length > 0) && (
@@ -735,6 +755,10 @@ export default function SampleDetailPage() {
           staffUsers={staffUsers}
           onClose={() => setEditOpen(false)}
         />
+      )}
+
+      {standardOpen && (
+        <ChangeStandardModal sample={sample} onClose={() => setStandardOpen(false)} />
       )}
     </DashboardLayout>
   );

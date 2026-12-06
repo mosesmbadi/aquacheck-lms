@@ -342,8 +342,33 @@ export interface Sample {
   subcontractor_name?: string | null;
   /** Requested tests reported as accredited — marked "*". null: follow the catalog. */
   accredited_test_ids?: number[] | null;
+  /** Set only when the applicable standard was corrected after registration. */
+  standard_water_type?: WaterType | null;
+  /** Tested catalog id → catalog id whose limits now apply (null: no limit, NS). */
+  standard_limit_ids?: Record<string, number | null> | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface StandardChangeRow {
+  catalog_item_id: number;
+  name: string;
+  result?: string | null;
+  old_limit?: string | null;
+  old_remark: string;
+  new_limit_item_id?: number | null;
+  new_limit?: string | null;
+  new_remark: string;
+  new_remark_kind: string;
+}
+
+export interface StandardChangePreview {
+  current_water_type?: WaterType | null;
+  water_type: WaterType;
+  target_items: { id: number; name: string; standard_limit?: string | null }[];
+  rows: StandardChangeRow[];
+  report_number?: string | null;
+  report_issued: boolean;
 }
 
 export interface CustodyEntry {

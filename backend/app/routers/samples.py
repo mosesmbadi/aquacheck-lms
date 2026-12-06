@@ -4,17 +4,25 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import Integer, cast, func, or_, text
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from app.config import settings
 from app.deps import get_db, get_current_user
 from app.models.user import User, UserRole
 from app.models.contract import Contract
 from app.models.customer import Customer
-from app.models.sample import Sample
+from app.models.report import ReportStatus
+from app.models.sample import Sample, SampleCategory
 from app.models.test_catalog import TestCatalogItem
-from app.schemas.sample import SampleCreate, SampleUpdate, SampleOut, CustodyEntry
+from app.schemas.sample import (
+    SampleCreate, SampleUpdate, SampleOut, CustodyEntry,
+    StandardChange, StandardChangePreview, StandardChangeRow,
+)
 from app.services.access import ensure_can_view_sample, ensure_staff, is_customer
 from app.services.audit import log_action
 from app.services.barcode import generate_barcode
+from app.services.standards import (
+    STANDARD_WATER_TYPES, current_water_type, standard_label, suggest_limit_ids,
+)
 
 router = APIRouter(prefix="/samples", tags=["Samples"])
 
@@ -276,6 +284,187 @@ def update_sample(
         new_value={"requested_test_ids": sample.requested_test_ids} if tests_changed else None,
     )
     return sample
+
+
+# Changing the standard a sample is judged against is a quality decision, not data entry.
+_STANDARD_CHANGE_ROLES = (UserRole.admin, UserRole.manager, UserRole.quality_manager)
+
+
+@router.post("/{sample_id}/standard", response_model=StandardChangePreview)
+def change_standard(
+    sample_id: int,
+    payload: StandardChange,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Correct the applicable standard of a sample registered under the wrong one.
+
+    For genuine registration errors only: the results and the tests performed stay as
+    they are; only the specification (header, limits, remarks, conformity comment)
+    changes. An issued report is amended — reason recorded, previous version kept,
+    marked [AMENDED] (ISO/IEC 17025 §7.8.8). With dry_run nothing is saved; the
+    response shows what each line of the report would read."""
+    from app.models.report import Report
+    from app.routers.reports import _ISSUED_STATUSES, load_report_results
+    from app.services.compliance import evaluate_item_remark
+
+    if current_user.role not in _STANDARD_CHANGE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a manager, quality manager or administrator can change a sample's standard.",
+        )
+    sample = db.query(Sample).filter(Sample.id == sample_id).first()
+    if not sample:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sample not found")
+    target = payload.water_type
+    if target not in STANDARD_WATER_TYPES:
+        raise HTTPException(status_code=400, detail="Choose a standard to apply.")
+
+    # Items carry the limits the sample is judged against now (its corrected standard's,
+    # if any); every other attribute is the tested catalog item's.
+    items, result_by_item, qualifiers = load_report_results(db, sample)
+    if not items:
+        raise HTTPException(status_code=400, detail="This sample has no tests to judge against a standard.")
+    target_items = (
+        db.query(TestCatalogItem)
+        .filter(TestCatalogItem.water_type == target)
+        .order_by(TestCatalogItem.sort_order, TestCatalogItem.name)
+        .all()
+    )
+    if not any(t.is_active for t in target_items):
+        raise HTTPException(status_code=400, detail=f"No tests are set up in the catalog for {standard_label(target)}.")
+    target_ids = {t.id for t in target_items}
+
+    limit_ids = suggest_limit_ids(items, target_items)
+    for tested_id, limit_id in (payload.limit_ids or {}).items():
+        if tested_id not in limit_ids:
+            raise HTTPException(status_code=400, detail=f"Test #{tested_id} is not on this sample.")
+        if limit_id is not None and limit_id not in target_ids:
+            raise HTTPException(status_code=400, detail=f"Test #{limit_id} is not part of {standard_label(target)}.")
+        limit_ids[tested_id] = limit_id
+
+    current = current_water_type(sample, items)
+    target_by_id = {t.id: t for t in target_items}
+    rows = []
+    for item in items:
+        result = result_by_item.get(item.id)
+        value = ((result.result_value if result else None) or "").strip()
+        raw = (result.raw_observations if result else None) or {}
+        stored = raw.get("remarks") if isinstance(raw.get("remarks"), str) else ""
+        limit_item = target_by_id.get(limit_ids[item.id]) if limit_ids[item.id] else None
+        new_limit = limit_item.standard_limit if limit_item else None
+        old_remark = evaluate_item_remark(item.remark_rule, item.standard_limit, value, qualifiers, stored)
+        new_remark = evaluate_item_remark(item.remark_rule, new_limit, value, qualifiers, stored)
+        rows.append(StandardChangeRow(
+            catalog_item_id=item.id,
+            name=item.name,
+            result=value or None,
+            old_limit=item.standard_limit or "NS",
+            old_remark=old_remark.label,
+            new_limit_item_id=limit_item.id if limit_item else None,
+            new_limit=new_limit or "NS",
+            new_remark=new_remark.label,
+            new_remark_kind=new_remark.kind.value,
+        ))
+
+    report = (
+        db.query(Report)
+        .filter(Report.content["sample_id"].as_integer() == sample.id)
+        .order_by(Report.id.desc())
+        .first()
+    )
+    report_issued = bool(report and report.status in _ISSUED_STATUSES)
+
+    def preview(current_type):
+        return StandardChangePreview(
+            current_water_type=current_type,
+            water_type=target,
+            target_items=[
+                {"id": t.id, "name": t.name, "standard_limit": t.standard_limit}
+                for t in target_items
+                if t.is_active or t.id in limit_ids.values()
+            ],
+            rows=rows,
+            report_number=report.report_number if report else None,
+            report_issued=report_issued,
+        )
+
+    if payload.dry_run:
+        return preview(current)
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Give the reason for the change — it is kept on the record.")
+
+    # Pairing every test with itself in its own set is no correction at all: the sample
+    # is back on the standard it was registered under.
+    is_registered_standard = all(
+        limit_ids[item.id] == item.id and item.water_type == target for item in items
+    )
+    new_mapping = None if is_registered_standard else {str(k): v for k, v in limit_ids.items()}
+    new_water_type = None if is_registered_standard else target
+    category, schedule = STANDARD_WATER_TYPES[target]
+    old_category = getattr(sample.sample_category, "value", sample.sample_category)
+    if (
+        new_mapping == (sample.standard_limit_ids or None)
+        and new_water_type == sample.standard_water_type
+        and category == old_category
+        and schedule == sample.waste_schedule
+    ):
+        raise HTTPException(status_code=400, detail="The sample is already judged against this standard.")
+
+    before = {
+        "water_type": current,
+        "sample_category": old_category,
+        "waste_schedule": sample.waste_schedule,
+        "standard_limit_ids": sample.standard_limit_ids,
+    }
+    after = {
+        "water_type": target,
+        "sample_category": category,
+        "waste_schedule": schedule,
+        "standard_limit_ids": new_mapping,
+    }
+    sample.sample_category = SampleCategory(category)
+    sample.waste_schedule = schedule
+    sample.standard_water_type = new_water_type
+    sample.standard_limit_ids = new_mapping
+    change_text = f"Applicable standard changed from {standard_label(current)} to {standard_label(target)}"
+    custody = list(sample.chain_of_custody or [])
+    custody.append({
+        "user_id": current_user.id,
+        "action": f"{change_text}. Reason: {reason}",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    sample.chain_of_custody = custody
+
+    if report:
+        content = dict(report.content or {})
+        # A typed header would keep printing the old standard's name.
+        content.pop("specification_title", None)
+        revision = list(report.revision_history or [])
+        entry = {
+            "action": "amended" if report_issued else "edited",
+            "user_id": current_user.id,
+            "reason": f"{change_text}. {reason}",
+            "standard_change": {"from": before, "to": after},
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        if report_issued:
+            entry["previous_content"] = report.content
+            report.status = ReportStatus.amended
+        revision.append(entry)
+        report.content = content
+        report.revision_history = revision
+        flag_modified(report, "content")
+        flag_modified(report, "revision_history")
+
+    db.commit()
+    log_action(
+        db, current_user.id, "CHANGE_STANDARD", "sample", str(sample_id),
+        old_value=before, new_value={**after, "reason": reason},
+    )
+    return preview(target)
 
 
 def _check_test_change(sample: Sample, old_ids: list, new_ids: list, db: Session) -> None:

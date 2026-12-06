@@ -69,6 +69,12 @@ class Sample(Base):
     # is_accredited when the sample is registered, then chosen per sample. NULL (samples
     # registered before this existed) falls back to the catalog.
     accredited_test_ids = Column(JSON, nullable=True)
+    # Set only when the applicable standard was corrected after registration (a genuine
+    # registration error): the catalog set whose limits now apply, and per tested catalog
+    # id the catalog id whose limits apply (null: that standard sets none). Results and
+    # tests are untouched. See app.services.standards.
+    standard_water_type = Column(String, nullable=True)
+    standard_limit_ids = Column(JSON, nullable=True)
     notes = Column(Text, nullable=True)
     contact_person = Column(String, nullable=True)
     submitted_by = Column(String, nullable=True)
