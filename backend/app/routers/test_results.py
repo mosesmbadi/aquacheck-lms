@@ -13,6 +13,7 @@ from app.schemas.test_result import TestResultCreate, TestResultUpdate, TestResu
 from app.services.access import customer_can_see_results, ensure_staff, is_customer
 from app.services.audit import log_action
 from app.services.compliance import RemarkKind, evaluate_item_remark
+from app.services.standards import apply_standard
 from app.services.uncertainty import calculate_uncertainty
 from app.routers.inventory import deduct_reagents_for_test_result
 
@@ -30,6 +31,8 @@ def _validation_blocker(tr: TestResult, db: Session) -> Optional[str]:
     catalog = db.query(TestCatalogItem).filter(TestCatalogItem.id == tr.catalog_item_id).first()
     if not catalog:
         return None
+    # The limits the report applies, i.e. the corrected standard's if it was changed.
+    catalog = apply_standard(db, tr.sample, [catalog])[0]
     raw = tr.raw_observations or {}
     if catalog.remark_rule != "manual" and (raw.get("remarks") or raw.get("compliance")):
         return None  # a stored remark overrides the derived one on the report

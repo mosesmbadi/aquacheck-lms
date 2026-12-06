@@ -1,5 +1,5 @@
 from datetime import datetime, date
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Dict
 from pydantic import BaseModel, Field, field_validator
 from app.models.sample import SampleStatus, SampleCategory
 
@@ -76,6 +76,39 @@ class CustodyEntry(BaseModel):
     action: str
 
 
+class StandardChange(BaseModel):
+    """Correct the standard a sample is judged against (a genuine registration error)."""
+    water_type: str
+    #: Tested catalog id → catalog id of the target set whose limits apply (null: none).
+    #: Omitted tests are paired with the same-named test of the target set.
+    limit_ids: Optional[Dict[int, Optional[int]]] = None
+    reason: Optional[str] = None
+    #: Only work out what would change; nothing is saved.
+    dry_run: bool = False
+
+
+class StandardChangeRow(BaseModel):
+    catalog_item_id: int
+    name: str
+    result: Optional[str] = None
+    old_limit: Optional[str] = None
+    old_remark: str
+    new_limit_item_id: Optional[int] = None
+    new_limit: Optional[str] = None
+    new_remark: str
+    new_remark_kind: str
+
+
+class StandardChangePreview(BaseModel):
+    current_water_type: Optional[str] = None
+    water_type: str
+    #: Active tests of the target set, to pair an unmatched test by hand.
+    target_items: List[Dict[str, Any]]
+    rows: List[StandardChangeRow]
+    report_number: Optional[str] = None
+    report_issued: bool = False
+
+
 class SampleOut(SampleBase):
     id: int
     sample_code: str
@@ -92,6 +125,8 @@ class SampleOut(SampleBase):
     contact_person: Optional[str] = None
     submitted_by: Optional[str] = None
     sampled_by_name: Optional[str] = None
+    standard_water_type: Optional[str] = None
+    standard_limit_ids: Optional[Dict[str, Optional[int]]] = None
     created_at: datetime
     updated_at: datetime
 

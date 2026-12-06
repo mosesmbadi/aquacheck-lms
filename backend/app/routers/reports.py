@@ -39,6 +39,7 @@ from app.services.barcode import generate_barcode
 from app.services.compliance import evaluate_item_remark, evaluate_remark, legend_entries, RemarkKind
 from app.services.scientific_names import load_italicizer
 from app.services.signatories import frozen_signatories, resolve_signatories
+from app.services.standards import apply_standard
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
@@ -170,6 +171,12 @@ SWIMMING_POOL_SPEC_HEADER = (
 SWIMMING_POOL_CONTEXT = "W.H.O. guidelines for safe recreational water, swimming pools, and similar environments"
 
 
+DIALYSIS_SPEC_HEADER = "ANSI/AAMI/\nISO 23500-3:2019\nLimit"
+DIALYSIS_CONTEXT = (
+    "ANSI/AAMI/ISO 23500-3:2019 Preparation and quality management of fluids for "
+    "haemodialysis and related therapies — Part 3: Water for haemodialysis and related therapies"
+)
+
 WHO_SPEC_HEADER = "W.H.O\nStandard\nLimit"
 WHO_LEGEND = ("WHO", "World Health Organization")
 NO_REMARKS_COMMENT = "The level of each parameter is shown in the RESULTS table above for the water submitted to the lab."
@@ -270,7 +277,9 @@ def load_report_results(db: Session, sample):
         .order_by(ResultQualifier.sort_order, ResultQualifier.code)
         .all()
     )
-    return items, result_by_item, qualifiers
+    # A sample whose standard was corrected after registration is judged against the
+    # corrected standard's limits; the tests and results stay the ones performed.
+    return apply_standard(db, sample, items), result_by_item, qualifiers
 
 
 def _result_sections(items, result_by_item, content: dict, sample=None, qualifiers=(), show_who=False):
@@ -329,13 +338,22 @@ def _specification_context(sample, items, content: dict, show_who: bool):
     elif category == "swimming_pool":
         header = SWIMMING_POOL_SPEC_HEADER
         context = SWIMMING_POOL_CONTEXT
+    elif category == "dialysis":
+        # The full title is too long for the column; it is spelled out in the comment.
+        header = DIALYSIS_SPEC_HEADER
+        context = DIALYSIS_CONTEXT
     else:
-        # Natural vs treated isn't stored on the sample; the requested tests come from
-        # that sub-type's catalog set, so they tell us which one was picked.
-        natural = category == "potable" and (
-            any(item.water_type == "potable_natural" for item in items)
-            or bool(re.search("natural", getattr(sample, "sample_type", None) or "", re.IGNORECASE))
-        )
+        # Natural vs treated isn't stored at registration; the requested tests come from
+        # that sub-type's catalog set, so they tell us which one was picked — unless the
+        # standard was corrected since, which records it.
+        corrected = getattr(sample, "standard_water_type", None) if sample else None
+        if corrected:
+            natural = corrected == "potable_natural"
+        else:
+            natural = category == "potable" and (
+                any(item.water_type == "potable_natural" for item in items)
+                or bool(re.search("natural", getattr(sample, "sample_type", None) or "", re.IGNORECASE))
+            )
         label = "Natural Potable Water" if natural else "Treated Potable Water"
         header = f"KS EAS 12:2018\n{label} Limit"
         context = f"KS EAS 12:2018 specifications for {label.lower()}"

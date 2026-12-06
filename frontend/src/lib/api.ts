@@ -6,7 +6,7 @@ import type {
   PaginatedResponse, LoginResponse, QualityDashboard, TestCatalogItem, TestCategory,
   Method, Document, DocumentCategory, Quotation, QuotationItem,
   InventoryItem, InventoryTransaction, InventoryStats, InventoryCategory,
-  TestReagentUsage, CsvImportResult, Invoice,
+  TestReagentUsage, CsvImportResult, Invoice, StandardChangePreview, WaterType,
 } from "./types";
 
 const baseApiUrl = process.env.NEXT_PUBLIC_API_URL ??
@@ -105,6 +105,11 @@ export const samplesApi = {
   barcode: (id: number) => api.get<{ sample_code: string; barcode_base64: string }>(`/samples/${id}/barcode`),
   addCustody: (id: number, action: string) =>
     api.post<Sample>(`/samples/${id}/custody`, { action }),
+  /** Correct the applicable standard (registration errors only); dry_run only previews. */
+  changeStandard: (
+    id: number,
+    data: { water_type: WaterType; limit_ids?: Record<number, number | null>; reason?: string; dry_run?: boolean },
+  ) => api.post<StandardChangePreview>(`/samples/${id}/standard`, data),
 };
 
 // ─── Test Results ─────────────────────────────────────────────────────────────

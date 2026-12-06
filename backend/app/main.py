@@ -572,10 +572,14 @@ def ensure_schema_compatibility():
 
         # samples.subcontracted_test_ids / subcontractor_name — tests sent to an external lab
         # samples.accredited_test_ids — per-sample "*" choice (NULL: follow the catalog)
+        # samples.standard_water_type / standard_limit_ids — applicable standard corrected
+        # after registration
         for column, column_type in (
             ("subcontracted_test_ids", "JSON"),
             ("subcontractor_name", "VARCHAR"),
             ("accredited_test_ids", "JSON"),
+            ("standard_water_type", "VARCHAR"),
+            ("standard_limit_ids", "JSON"),
         ):
             column_exists = connection.execute(
                 text(
